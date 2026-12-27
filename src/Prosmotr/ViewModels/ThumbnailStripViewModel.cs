@@ -17,8 +17,10 @@ public sealed partial class ThumbnailStripViewModel : ViewModelBase, IDisposable
 
     private readonly IThumbnailService _thumbs;
     private readonly ConcurrentQueue<(ThumbnailEntry Entry, ImageSource Image)> _thumbQueue = new();
+    // Уже запрошенные миниатюры: EnsureThumbnail зовётся из view на каждый
+    // показ контейнера и на каждый скролл.
+    private readonly HashSet<ThumbnailEntry> _requestedThumbs = new();
     private CancellationTokenSource? _cts;
-    private DispatcherTimer? _thumbBatchTimer;
     private bool _suppressSelection;
 
     public ObservableCollection<ThumbnailEntry> Items { get; } = new();
@@ -53,6 +55,7 @@ public sealed partial class ThumbnailStripViewModel : ViewModelBase, IDisposable
                 prevThumbs[e.Item.FullPath] = e.Thumbnail;
 
         Items.Clear();
+        _requestedThumbs.Clear();
 
         var entries = items.Select(it =>
         {
@@ -103,71 +106,50 @@ public sealed partial class ThumbnailStripViewModel : ViewModelBase, IDisposable
 
     private async Task LoadThumbnailsAsync(List<ThumbnailEntry> entries, MediaItem? priority, CancellationToken ct)
     {
+        // Декодируем только миниатюру текущего файла. Остальные грузятся по мере
+        // показа контейнеров ленты (EnsureThumbnail зовётся из view): раньше тут
+        // параллельно декодировалась вся папка, даже если лента свёрнута.
         var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher == null) return;
+        if (dispatcher == null || priority == null) return;
 
-        // Локальная ссылка на таймер ИМЕННО этой загрузки — чтобы хвост устаревшей загрузки
-        // не остановил/не обнулил таймер новой (перекрывающиеся SetItemsAsync при быстрых мутациях).
-        DispatcherTimer? localTimer = null;
-        await dispatcher.InvokeAsync(() =>
-        {
-            _thumbBatchTimer?.Stop();
-            localTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
-            localTimer.Tick += (_, _) => FlushThumbnailQueue();
-            _thumbBatchTimer = localTimer;
-            localTimer.Start();
-        });
+        var priorityEntry = entries.FirstOrDefault(e =>
+            string.Equals(e.Item.FullPath, priority.FullPath, StringComparison.OrdinalIgnoreCase));
+        if (priorityEntry == null || priorityEntry.Thumbnail != null) return;
 
-        // Сначала миниатюра текущего файла — чтобы пользователь сразу видел, куда попал.
-        ThumbnailEntry? priorityEntry = null;
-        if (priority != null)
+        try
         {
-            priorityEntry = entries.FirstOrDefault(e =>
-                string.Equals(e.Item.FullPath, priority.FullPath, StringComparison.OrdinalIgnoreCase));
-            if (priorityEntry != null && priorityEntry.Thumbnail == null)
-            {
-                try
-                {
-                    var img = await _thumbs.GetThumbnailAsync(priorityEntry.Item, ThumbSize, ct).ConfigureAwait(false);
-                    if (img != null && !ct.IsCancellationRequested)
-                        _thumbQueue.Enqueue((priorityEntry, img));
-                }
-                catch (OperationCanceledException) { }
-                catch { /* игнорируем */ }
-            }
+            var img = await _thumbs.GetThumbnailAsync(priorityEntry.Item, ThumbSize, ct).ConfigureAwait(false);
+            if (img == null || ct.IsCancellationRequested) return;
+            _thumbQueue.Enqueue((priorityEntry, img));
+            await dispatcher.InvokeAsync(FlushThumbnailQueue);
         }
+        catch (OperationCanceledException) { }
+        catch { /* игнорируем */ }
+    }
 
-        var options = new ParallelOptions
+    /// <summary>
+    /// Загрузка миниатюры для элемента, который сейчас показан в ленте.
+    /// View зовёт это при появлении контейнера и при скролле.
+    /// </summary>
+    public void EnsureThumbnail(ThumbnailEntry entry)
+    {
+        if (entry.Thumbnail != null || !_requestedThumbs.Add(entry)) return;
+        _ = LoadOneAsync(entry, _cts?.Token ?? CancellationToken.None);
+    }
+
+    private async Task LoadOneAsync(ThumbnailEntry entry, CancellationToken ct)
+    {
+        try
         {
-            MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 4),
-            CancellationToken = ct
-        };
-
-        // Пропускаем приоритетный (уже обработан выше) и уже готовые (переиспользованные
-        // при rebuild) миниатюры — иначе впустую тратятся слоты throttle-семафора и декод.
-        var pending = entries.Where(e => !ReferenceEquals(e, priorityEntry) && e.Thumbnail == null);
-
-        await Parallel.ForEachAsync(pending, options, async (entry, token) =>
-        {
-            try
-            {
-                var img = await _thumbs.GetThumbnailAsync(entry.Item, ThumbSize, token).ConfigureAwait(false);
-                if (img == null || token.IsCancellationRequested) return;
-                _thumbQueue.Enqueue((entry, img));
-            }
-            catch (OperationCanceledException) { }
-            catch { /* игнорируем ошибки отдельных миниатюр */ }
-        });
-
-        await dispatcher.InvokeAsync(() =>
-        {
-            FlushThumbnailQueue();
-            localTimer?.Stop();
-            // Обнуляем поле только если это всё ещё НАШ таймер — иначе перекрывающаяся
-            // загрузка уже поставила свой, и его трогать нельзя.
-            if (ReferenceEquals(_thumbBatchTimer, localTimer))
-                _thumbBatchTimer = null;
-        });
+            var img = await _thumbs.GetThumbnailAsync(entry.Item, ThumbSize, ct).ConfigureAwait(false);
+            if (img == null || ct.IsCancellationRequested) return;
+            _thumbQueue.Enqueue((entry, img));
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher != null)
+                await dispatcher.InvokeAsync(FlushThumbnailQueue);
+        }
+        catch (OperationCanceledException) { }
+        catch { /* игнорируем ошибки отдельных миниатюр */ }
     }
 
     private void FlushThumbnailQueue()
@@ -184,12 +166,5 @@ public sealed partial class ThumbnailStripViewModel : ViewModelBase, IDisposable
         _cts?.Cancel();
         _cts?.Dispose();
         _cts = null;
-
-        var timer = _thumbBatchTimer;
-        if (timer != null)
-        {
-            timer.Stop();
-            _thumbBatchTimer = null;
-        }
     }
 }

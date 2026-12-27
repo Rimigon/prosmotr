@@ -5,6 +5,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Prosmotr.Infrastructure;
+using Prosmotr.Models;
 using Prosmotr.ViewModels;
 
 namespace Prosmotr.Views;
@@ -36,7 +37,16 @@ public partial class ThumbnailStripView : UserControl
         List.SelectionChanged += OnSelectionChanged;
         Loaded += OnLoaded;
         DataContextChanged += OnDataContextChanged;
+        // Контейнеры появляются после раскладки, и при виртуализации их набор
+        // меняется на скролле. Это и есть момент, когда нужны миниатюры.
+        List.ItemContainerGenerator.StatusChanged += OnContainersChanged;
         UpdateScrollBars();
+    }
+
+    private void OnContainersChanged(object? sender, EventArgs e)
+    {
+        if (List.ItemContainerGenerator.Status == GeneratorStatus.ContainersGenerated)
+            Dispatcher.BeginInvoke(RequestVisibleThumbnails, DispatcherPriority.Loaded);
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -56,8 +66,31 @@ public partial class ThumbnailStripView : UserControl
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ThumbnailStripViewModel.Items) or nameof(ThumbnailStripViewModel.Selected))
+        {
             Dispatcher.BeginInvoke(UpdateScrollBarThumbSize, DispatcherPriority.Render);
+            Dispatcher.BeginInvoke(RequestVisibleThumbnails, DispatcherPriority.Loaded);
+        }
     }
+
+    /// <summary>
+    /// Просит модель догрузить миниатюры для показанных элементов. Список
+    /// виртуализирован, поэтому реализованных контейнеров немного.
+    /// </summary>
+    private void RequestVisibleThumbnails()
+    {
+        var vm = _viewModel;
+        if (vm == null) return;
+        // Обходим реализованные контейнеры в визуальном дереве: у ListBox
+        // доступен только ItemContainerGenerator, а он отдаёт все элементы.
+        DependencyObject root = _scrollViewer is not null ? _scrollViewer : List;
+        foreach (var item in root.FindChildren<ListBoxItem>())
+        {
+            if (item.DataContext is ThumbnailEntry entry)
+                vm.EnsureThumbnail(entry);
+        }
+    }
+
+    private void OnScrollChanged(object sender, ScrollChangedEventArgs e) => RequestVisibleThumbnails();
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
@@ -78,6 +111,8 @@ public partial class ThumbnailStripView : UserControl
     {
         if (_scrollViewer == null) return;
 
+        _scrollViewer.ScrollChanged -= OnScrollChanged;
+        _scrollViewer.ScrollChanged += OnScrollChanged;
         foreach (var scrollBar in _scrollViewer.FindChildren<ScrollBar>())
         {
             scrollBar.PreviewMouseLeftButtonDown -= OnScrollBarPreviewMouseDown;
@@ -102,6 +137,7 @@ public partial class ThumbnailStripView : UserControl
             .FirstOrDefault(s => s.Orientation == Orientation.Vertical);
 
         UpdateScrollBarThumbSize();
+        RequestVisibleThumbnails();
     }
 
     private void UpdateScrollBarThumbSize()

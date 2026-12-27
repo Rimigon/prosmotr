@@ -23,7 +23,10 @@ public interface IImageCache
 public sealed class ImageCache : IImageCache
 {
     private const int Capacity = 24;
-    private const long MaxBytes = 800L * 1024 * 1024;
+    // Раньше лимит был 800 МБ: фото на 12 Мп занимает около 48 МБ, кэш
+    // доходил до гигабайта RSS и упирался в паузы GC. Соседних кадров хватает
+    // и при меньшем бюджете.
+    private const long MaxBytes = 384L * 1024 * 1024;
 
     private readonly IImageDecodingService _decoder;
     private readonly object _gate = new();

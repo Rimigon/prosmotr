@@ -32,8 +32,13 @@ public sealed class TorrentCacheService : ITorrentCacheService
         try { await _torrents.ShutdownAsync(); } catch { }
         try
         {
-            if (Directory.Exists(CacheRoot))
-                Directory.Delete(CacheRoot, recursive: true);
+            // Удаление кэша на гигабайты на UI-потоке замораживало окно.
+            var root = CacheRoot;
+            await Task.Run(() =>
+            {
+                if (Directory.Exists(root))
+                    Directory.Delete(root, recursive: true);
+            });
         }
         catch (Exception ex)
         {

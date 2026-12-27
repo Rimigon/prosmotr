@@ -102,9 +102,14 @@ public partial class App : Application
             var libvlcWarmup = Task.Run(() => LibVlcProvider.Warmup());
 
             var startupSw = Stopwatch.StartNew();
-            // Ждём LibVLC в фоне перед открытием любого файла, иначе UI заблокируется
-            // на время первого сканирования plugins\ при холодном старте.
-            libvlcWarmup.ContinueWith(_ =>
+            // Прогрев LibVLC нужен только для видео. Картинке он не требуется,
+            // а на холодном старте откладывал открытие файла на 3-8 секунд.
+            var startupPath = ExtractPath(e.Args);
+            var openWaitsForVlc =
+                startupPath is null
+                || SupportedFormats.GetMediaType(startupPath) == MediaType.Video;
+            var openReady = openWaitsForVlc ? libvlcWarmup : Task.CompletedTask;
+            openReady.ContinueWith(_ =>
             {
                 // Окно закрыли во время прогрева (3-8 с на холодном старте) → хост уже выгружен.
                 // Не дёргаем InitializeAsync на уничтоженном VM (как в OnSecondInstance/pipe-сервере).

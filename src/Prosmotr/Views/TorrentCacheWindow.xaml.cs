@@ -13,12 +13,13 @@ public partial class TorrentCacheWindow : FluentWindow
     {
         InitializeComponent();
         _cache = cache;
-        Loaded += (_, _) => Refresh();
+        // Обход каталога кэша на UI-потоке подвешивал окно.
+        Loaded += async (_, _) => await RefreshAsync();
     }
 
-    private void Refresh()
+    private async Task RefreshAsync()
     {
-        var info = _cache.GetInfo();
+        var info = await Task.Run(() => _cache.GetInfo());
         PathText.Text = "Путь: " + info.Path;
         SummaryText.Text = info.Torrents.Count == 0
             ? "Кэш пуст."
@@ -44,7 +45,7 @@ public partial class TorrentCacheWindow : FluentWindow
             Prosmotr.Infrastructure.AppLog.Error("TorrentCacheWindow.Clear", ex);
             StatusText.Text = "Не удалось очистить кэш (возможно, файл занят).";
         }
-        Refresh();
+        await RefreshAsync();
     }
 
     private void OnClose(object sender, RoutedEventArgs e)

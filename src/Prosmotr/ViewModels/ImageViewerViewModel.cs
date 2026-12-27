@@ -177,24 +177,30 @@ public sealed partial class ImageViewerViewModel : ViewModelBase, IDisposable
 
         try
         {
+            // Поворот и запись 12-24 Мп JPEG занимают 0.3-1 с. На UI-потоке это
+            // фриз окна, поэтому кодируем и пишем в фоне (битмап уже frozen).
             var rotated = new TransformedBitmap(source, new RotateTransform(Rotation));
             rotated.Freeze();
 
-            var encoder = CreateEncoder(Item.FullPath);
-            encoder.Frames.Add(BitmapFrame.Create(rotated));
-
-            var tmp = Item.FullPath + ".tmp";
-            try
+            var path = Item.FullPath;
+            await Task.Run(() =>
             {
-                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
-                    encoder.Save(fs);
+                var encoder = CreateEncoder(path);
+                encoder.Frames.Add(BitmapFrame.Create(rotated));
 
-                File.Move(tmp, Item.FullPath, overwrite: true);
-            }
-            finally
-            {
-                try { File.Delete(tmp); } catch { }
-            }
+                var tmp = path + ".tmp";
+                try
+                {
+                    using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+                        encoder.Save(fs);
+
+                    File.Move(tmp, path, overwrite: true);
+                }
+                finally
+                {
+                    try { File.Delete(tmp); } catch { }
+                }
+            });
 
             // Файл перезаписан → выбрасываем устаревшую (неповёрнутую) запись из общего кэша,
             // иначе LoadAsync через TryGetLoaded вернёт старую копию и поворот «исчезнет».
